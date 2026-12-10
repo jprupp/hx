@@ -13,14 +13,14 @@ module Message
   )
 where
 
-import Context (ctx)
 import Crypto.Secp256k1
 import Crypto.Secp256k1.Recovery
 import Data.Bits (shiftR, (.&.))
 import Data.ByteArray.Encoding (Base (Base64), convertFromBase, convertToBase)
 import qualified Data.ByteString as BS
+import Data.Maybe (mapMaybe)
 import Data.Word (Word8)
-import Haskoin (Address, PrivateKey (..), PublicKey (..))
+import Haskoin (Address, Network, PrivateKey (..), PublicKey (..))
 import Keys
 import Utils
 
@@ -63,14 +63,14 @@ signMessage ty prv m
   | otherwise = base64Encode $ BS.cons (headerBase ty prv.compress + recId) sigBytes
   where
     digest = maybe (error "invalid message hash") id $ msg (messageHash m)
-    (compact, recId) = exportCompactRecSig ctx (signRecMsg ctx prv.key digest)
+    (compact, recId) = exportCompactRecSig (signRecMsg prv.key digest)
     sigBytes = compact.get
 
 -- | Verify a signed message against an address. A signature made by a
 -- AddrP2PKH, P2SH-AddrP2WPKH or AddrP2WPKH key is accepted for any of the three
 -- addresses of that key, as Electrum and Trezor do.
-verifyMessage :: Address -> BS -> BS -> Either String Bool
-verifyMessage addr sig64 m = do
+verifyMessage :: Network -> Address -> BS -> BS -> Either String Bool
+verifyMessage net addr sig64 m = do
   raw <- base64Decode sig64
   (h, compactBytes) <- maybe (Left "empty signature") Right (BS.uncons raw)
   if BS.length compactBytes /= 64 || h < 27 || h > 42
@@ -79,11 +79,11 @@ verifyMessage addr sig64 m = do
       let recId = (h - 27) .&. 3
           compressed = h >= 31
       compact <- maybe (Left "invalid signature") Right (compactSig compactBytes)
-      rs <- maybe (Left "invalid signature") Right (importCompactRecSig ctx compact recId)
+      rs <- maybe (Left "invalid signature") Right (importCompactRecSig compact recId)
       digest <- maybe (Left "invalid message hash") Right (msg (messageHash m))
-      case recover ctx rs digest of
+      case recover rs digest of
         Nothing -> return False
         Just pk -> do
           let pub = PublicKey pk compressed
               types = if compressed then [AddrP2PKH, AddrP2SH_P2WPKH, AddrP2WPKH] else [AddrP2PKH]
-          return $ addr `elem` map (`addrOfPub` pub) types
+          return $ addr `elem` mapMaybe (\t -> addrOfPubMaybe net t pub) types

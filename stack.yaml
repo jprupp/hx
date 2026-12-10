@@ -1,11 +1,20 @@
-snapshot: nightly-2026-11-03
+snapshot: nightly-2026-10-28
 
 packages:
   - .
 
-# haskoin-core is not part of the Stackage snapshot; it and the newer versions
-# of its cryptographic dependencies come straight from Hackage.
+# haskoin-core 4 is not on Hackage yet (release planned for 9 December 2026):
+# it is taken by commit until then, and this entry must be replaced by the
+# Hackage version (haskoin-core-4.0.0). Its dependencies on warpy and
+# podman-test are those of its own stack.yaml.
 extra-deps:
-  - haskoin-core-1.6.0
-  - secp256k1-haskell-2.0.0
-  - base16-2.0
+  - git: https://github.com/jprupp/haskoin-core.git
+    commit: e3e8e97bade5bd6a7680082c5c6f61dabfe26a53
+  # secp256k1-haskell 3.1.2, which haskoin-core 4 needs, is not on Hackage
+  # yet either: taken by the commit that haskoin-core takes
+  - git: https://github.com/jprupp/secp256k1-haskell.git
+    commit: 4a8910257e40e1b371964a7c82ce0c4e7bfe8da4
+  - podman-test-0.1.0
+  # warpy is not on Hackage yet: taken by commit, as haskoin-core does
+  - git: https://github.com/jprupp/warpy.git
+    commit: 9959b9d5a5e852cc1f70bd11a9a374701a965c02

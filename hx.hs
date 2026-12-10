@@ -3,7 +3,6 @@
 
 module Main (main) where
 
-import Context (ctx)
 import Control.Applicative ((<|>))
 import Control.Exception
 import Control.Monad (unless, when)
@@ -104,7 +103,7 @@ addrTypeOpt args = (maybe AddrP2PKH parseAddrType t, rest)
 hx_addr :: Network -> [BS] -> BS -> BS
 hx_addr net args =
   no_args "hx addr [--type p2pkh|p2wpkh|p2sh-p2wpkh|p2tr]" rest $
-    addrText net . addrOfPub ty . pubKeyOf . getKey net
+    addrText net . addrOfPub net ty . pubKeyOf . getKey net
   where
     (ty, rest) = addrTypeOpt args
 
@@ -158,7 +157,7 @@ xPrvImportE net s0 =
   case xPrvImport net (toText s) of
     Just k -> k
     Nothing
-      | isHex (B8.unpack s) -> makeXPrvKey (decodeHex "seed" s)
+      | isHex (B8.unpack s) -> either error id (makeXPrvKey (decodeHex "seed" s))
       | otherwise -> error "invalid extended private key"
   where
     s = ignoreSpaces s0
@@ -167,7 +166,7 @@ data XK = XKPub XPubKey | XKPrv XPrvKey
 
 xKeyImportE :: Network -> BS -> XK
 xKeyImportE net s0 =
-  case xPubImport net ctx (toText s) of
+  case xPubImport net (toText s) of
     Just k -> XKPub k
     Nothing -> XKPrv (xPrvImportE net s)
   where
@@ -175,7 +174,7 @@ xKeyImportE net s0 =
 
 pubXK :: XK -> XPubKey
 pubXK (XKPub k) = k
-pubXK (XKPrv k) = deriveXPubKey ctx k
+pubXK (XKPrv k) = deriveXPubKey k
 
 xPubPublicKey :: XPubKey -> PublicKey
 xPubPublicKey k = wrapPubKey True k.key
@@ -189,7 +188,7 @@ xKeyExportC net c k = case c of
   'P' -> putPubKey pub
   'U' -> putPubKey (PublicKey pub.point False)
   'X' -> encodeHex (xOnlyBytes pub)
-  'M' -> fromText (xPubExport net ctx (pubXK k))
+  'M' -> fromText (xPubExport net (pubXK k))
   'p' -> prv "p/" (fromText . xPrvWif net)
   'u' -> prv "u/" (\x -> toWifBS net (PrivateKey x.key False))
   'm' -> prv "m/" (fromText . xPrvExport net)
@@ -200,14 +199,14 @@ xKeyExportC net c k = case c of
         : "/"
   where
     pub = xPubPublicKey (pubXK k)
-    addr ty = addrText net (addrOfPub ty pub)
+    addr ty = addrText net (addrOfPub net ty pub)
     prv what f = case k of
       XKPrv x -> f x
       XKPub _ -> error $ "Private keys can not be derived from extended public keys (" ++ what ++ " is not allowed here)"
 
 -- | Parse a path like @/44'/0'/0'/0/1@ (hardened with ', h or H). The first
 -- argument prefixes error messages.
-parsePathSteps :: String -> String -> [(Bool, Word32)]
+parsePathSteps :: String -> String -> [(Bool, PathIndex)]
 parsePathSteps _ [] = []
 parsePathSteps who ('/' : xs) = case span isDigit xs of
   ([], _) -> error $ who ++ ": empty path segment"
@@ -216,16 +215,22 @@ parsePathSteps who ('/' : xs) = case span isDigit xs of
   where
     index ys =
       let i = read ys :: Integer
-       in if i < 0x80000000 then fromInteger i else error $ who ++ ": path index too large (must be below 2^31)"
+       in if i < 0x80000000
+            then pathIdx (fromInteger i)
+            else error $ who ++ ": path index too large (must be below 2^31)"
 parsePathSteps _ _ = error "malformed path"
 
-derivePathXK :: [(Bool, Word32)] -> XK -> XK
+-- | A derivation index below 2^31, as Haskoin now requires.
+pathIdx :: Word32 -> PathIndex
+pathIdx = fromMaybe (error "Invalid child derivation index") . pathIndex
+
+derivePathXK :: [(Bool, PathIndex)] -> XK -> XK
 derivePathXK steps k0 = foldl step k0 steps
   where
-    step (XKPrv k) (True, i) = XKPrv (hardSubKey ctx k i)
-    step (XKPrv k) (False, i) = XKPrv (prvSubKey ctx k i)
+    step (XKPrv k) (True, i) = XKPrv (either error id (hardSubKey k i))
+    step (XKPrv k) (False, i) = XKPrv (either error id (prvSubKey k i))
     step (XKPub _) (True, _) = error "derivePubPath: hardened subkeys are inaccessible from extended public keys"
-    step (XKPub k) (False, i) = XKPub (pubSubKey ctx k i)
+    step (XKPub k) (False, i) = XKPub (either error id (pubSubKey k i))
 
 hx_hd_path :: Network -> BS -> BS -> BS
 hx_hd_path net mp s =
@@ -239,14 +244,15 @@ hx_hd_path net mp s =
       XKPub _ -> "derivePubPath"
 
 hx_hd_priv :: Network -> Maybe (Bool, Word32) -> BS -> BS
-hx_hd_priv net Nothing = fromText . xPrvExport net . makeXPrvKey . decodeHex "seed"
+hx_hd_priv net Nothing = fromText . xPrvExport net . either error id . makeXPrvKey . decodeHex "seed"
 hx_hd_priv net (Just (hard, i)) =
-  fromText . xPrvExport net . (\k -> (if hard then hardSubKey else prvSubKey) ctx k i) . xPrvImportE net
+  fromText . xPrvExport net . either error id . (\k -> (if hard then hardSubKey else prvSubKey) k (pathIdx i))
+    . xPrvImportE net
 
 hx_hd_pub :: Network -> Maybe Word32 -> BS -> BS
-hx_hd_pub net mi = fromText . xPubExport net ctx . f . pubXK . xKeyImportE net
+hx_hd_pub net mi = fromText . xPubExport net . f . pubXK . xKeyImportE net
   where
-    f = maybe id (flip (pubSubKey ctx)) mi
+    f k = maybe k (either error id . pubSubKey k . pathIdx) mi
 
 hx_hd_decode :: Network -> BS -> Val
 hx_hd_decode net s = case xKeyImportE net s of
@@ -259,7 +265,7 @@ hx_hd_to_wif net = fromText . xPrvWif net . xPrvImportE net
 hx_hd_to_address :: Network -> [BS] -> BS -> BS
 hx_hd_to_address net args =
   no_args "hx hd-to-address [--type p2pkh|p2wpkh|p2sh-p2wpkh|p2tr]" rest $
-    addrText net . addrOfPub ty . xPubPublicKey . pubXK . xKeyImportE net
+    addrText net . addrOfPub net ty . xPubPublicKey . pubXK . xKeyImportE net
   where
     (ty, rest) = addrTypeOpt args
 
@@ -440,7 +446,7 @@ hx_addr_info net s =
       "type" .: addrTypeName a,
       "version" .: addressVersion a,
       "hash" .: encodeHex (addressBytes a),
-      "script" .: (scriptDetails net <$> addressToScriptBS ctx (plain a))
+      "script" .: (scriptDetails net <$> addressToScriptBS (plain a))
     ]
       ++ cashForms net a
   where
@@ -461,11 +467,11 @@ hx_addr_convert net args s =
 
 hx_addr_to_script :: Network -> BS -> BS
 hx_addr_to_script net =
-  encodeHex . fromMaybe (error "this address has no output script") . addressToScriptBS ctx . plain . parseAddr net
+  encodeHex . fromMaybe (error "this address has no output script") . addressToScriptBS . plain . parseAddr net
 
 hx_script_to_addr :: Network -> BS -> BS
 hx_script_to_addr net =
-  addrText net . either error id . scriptToAddressBS net ctx . decodeHex "script"
+  addrText net . either error id . scriptToAddressBS net . decodeHex "script"
 
 hx_script_addr :: Network -> [BS] -> BS -> BS
 hx_script_addr net args s =
@@ -488,8 +494,8 @@ hx_multisig args0 =
     (m : keys@(_ : _)) ->
       let ks = map getPubKey keys
           so = PayMulSig ks (parseInt "number of required signatures" m)
-          so' = if sorted then sortMulSig ctx so else so
-       in encodeHex . encodeS . either error id $ encodeOutput ctx so'
+          so' = if sorted then sortMulSig so else so
+       in encodeHex . encodeS . either error id $ encodeOutput so'
     _ -> error "Usage: hx multisig [--sort] <M> <PUBKEY>..."
   where
     (sorted, rest) = takeFlag ["--sort", "-s"] args0
@@ -564,9 +570,9 @@ hx_bech32_decode s =
 
 hx_verifysig_modn :: [BS] -> Verdict
 hx_verifysig_modn [m, pub, sigHex] =
-  Verdict $ case Secp.importSig ctx (decodeHex "signature" sigHex) of
+  Verdict $ case Secp.importSig (decodeHex "signature" sigHex) of
     Nothing -> False
-    Just s -> verifyHashSig ctx (hashOfModN m) s (getPubKey pub).point
+    Just s -> verifyHashSig (hashOfModN m) s (getPubKey pub).point
 hx_verifysig_modn _ = error "Usage: hx verifysig-modn <MESSAGE-DECIMAL-INTEGER> <PUBKEY> <SIGNATURE>"
 
 hashOfModN :: BS -> Hash256
@@ -577,19 +583,19 @@ hashOfModN m = decodeS "message" (integerToBytes32 i)
 
 hx_signmsg_modn :: Network -> [BS] -> BS
 hx_signmsg_modn net [m, prv] =
-  encodeHex . Secp.exportSig ctx $ signHash ctx (fromWifE net prv).key (hashOfModN m)
+  encodeHex . Secp.exportSig $ signHash (fromWifE net prv).key (hashOfModN m)
 hx_signmsg_modn _ _ = error "Usage: hx signmsg-modn <MESSAGE-DECIMAL-INTEGER> <PRIVKEY>"
 
 hx_sign_hash :: Network -> [BS] -> BS
 hx_sign_hash net [prv, h] =
-  encodeHex . Secp.exportSig ctx $ signHash ctx (fromWifE net prv).key (hash256E h)
+  encodeHex . Secp.exportSig $ signHash (fromWifE net prv).key (hash256E h)
 hx_sign_hash _ _ = error "Usage: hx sign-hash <PRIVKEY> <HEX-HASH32>"
 
 hx_verify_hash :: [BS] -> Verdict
 hx_verify_hash [pub, sigHex, h] =
-  Verdict $ case Secp.importSig ctx (decodeHex "signature" sigHex) of
+  Verdict $ case Secp.importSig (decodeHex "signature" sigHex) of
     Nothing -> False
-    Just s -> verifyHashSig ctx (hash256E h) s (getPubKey pub).point
+    Just s -> verifyHashSig (hash256E h) s (getPubKey pub).point
 hx_verify_hash _ = error "Usage: hx verify-hash <PUBKEY> <DER-SIGNATURE> <HEX-HASH32>"
 
 schnorrMsg :: BS -> Secp.Msg
@@ -597,15 +603,15 @@ schnorrMsg = fromMaybe (error "invalid message") . Secp.msg . decodeHexBytes "me
 
 hx_schnorr_sign :: Network -> [BS] -> BS
 hx_schnorr_sign net [prv, m] =
-  encodeHex . (.get) $ Secp.signSchnorr ctx (fromWifE net prv).key (schnorrMsg m)
+  encodeHex . (.get) $ Secp.signSchnorr (fromWifE net prv).key (schnorrMsg m)
 hx_schnorr_sign _ _ = error "Usage: hx schnorr-sign <PRIVKEY> <HEX-MESSAGE32>"
 
 hx_schnorr_verify :: [BS] -> Verdict
 hx_schnorr_verify [pub, sigHex, m] =
   Verdict . fromMaybe False $ do
-    p <- Secp.importXOnlyPubKey ctx (decodeHexBytes "x-only public key" 32 pub)
+    p <- Secp.importXOnlyPubKey (decodeHexBytes "x-only public key" 32 pub)
     s <- Secp.schnorrSig (decodeHexBytes "Schnorr signature" 64 sigHex)
-    return $ Secp.verifySchnorr ctx p s (schnorrMsg m)
+    return $ Secp.verifySchnorr p s (schnorrMsg m)
 hx_schnorr_verify _ = error "Usage: hx schnorr-verify <XONLY-PUBKEY> <SIGNATURE> <HEX-MESSAGE32>"
 
 hx_message_sign :: Network -> [BS] -> BS
@@ -617,7 +623,7 @@ hx_message_sign net args0 = case args of
 
 hx_message_verify :: Network -> [BS] -> Verdict
 hx_message_verify net [a, sigB64, m] =
-  Verdict . either (const False) id $ verifyMessage (parseAddr net a) sigB64 m
+  Verdict . either (const False) id $ verifyMessage net (parseAddr net a) sigB64 m
 hx_message_verify _ _ = error "Usage: hx message-verify <ADDRESS> <SIGNATURE> <MESSAGE>"
 
 ------------------------------------------------------------------------------
@@ -642,12 +648,12 @@ readOutput net xs = TxOut amount script
     amount = parseWord64 "output amount" zs
     script =
       fromMaybe (error "this address has no output script")
-        . addressToScriptBS ctx
+        . addressToScriptBS
         . plain
         $ parseAddr net a
 
 dataOutput :: BS -> TxOut
-dataOutput h = TxOut 0 (encodeS . either error id $ encodeOutput ctx (DataCarrier [decodeHex "data" h]))
+dataOutput h = TxOut 0 (encodeS . either error id $ encodeOutput (DataCarrier [decodeHex "data" h]))
 
 data MkTx = MkTx {ins :: [OutPoint], outs :: [TxOut], ver :: Word32, lock :: Word32, sq :: Word32}
 
@@ -730,7 +736,7 @@ hx_sign_input net file index script_code args = do
   interactLn $ \k ->
     let prv = fromWifE net k
         h = sigHashOf net o tx i script
-     in encodeHex . encodeTxSig net ctx $ TxSignature (signHash ctx prv.key h) o.soSigHash
+     in encodeHex . encodeTxSig net $ TxSignature (signHash prv.key h) o.soSigHash
 
 -- set-input FILENAME N SIGNATURE_AND_PUBKEY_SCRIPT
 hx_set_input :: TxFile -> BS -> BS -> IO ()
@@ -760,21 +766,21 @@ hx_validsig :: Network -> TxFile -> BS -> BS -> BS -> [BS] -> IO ()
 hx_validsig net file i s sigHex args = do
   tx <- readTxFile file
   let (o0, rest) = sigOpts net args
-      idx = parseInt "input index" i
+      inputIdx = parseInt "input index" i
       script = getHex "script" s :: Script
   no_args "hx validsig <TXFILE> <INDEX> <SCRIPT_CODE> <SIGNATURE> [--value SATOSHIS] [--segwit]" rest (return ())
   interactLn $ \p ->
     let pub = getPubKey p
         ok = fromMaybe False $ do
-          TxSignature txsig sh <- eitherToMaybe (decodeTxSig net ctx (decodeHex "signature" sigHex))
+          TxSignature txsig sh <- eitherToMaybe (decodeTxSig net (decodeHex "signature" sigHex))
           let o = o0 {soSigHash = sh}
-              h = sigHashOf net o tx idx script
-          so <- eitherToMaybe (decodeOutput ctx script)
+              h = sigHashOf net o tx inputIdx script
+          so <- eitherToMaybe (decodeOutput script)
           let keyOk = case so of
                 PayPKHash h160 -> addressHash (pubBytes pub) == h160
                 PayPK k -> k.point == pub.point
                 _ -> False
-          return $ keyOk && verifyHashSig ctx h txsig pub.point
+          return $ keyOk && verifyHashSig h txsig pub.point
      in Verdict ok
 
 ------------------------------------------------------------------------------
@@ -821,17 +827,17 @@ hx_psbt_add_utxo :: [BS] -> IO ()
 hx_psbt_add_utxo (i : prevFile : rest) = do
   prev <- readTxFile prevFile
   p <- psbtArgDefault rest
-  let idx = parseInt "input index" i
-      op = (p.unsignedTx.inputs !! idx).outpoint
+  let inputIdx = parseInt "input index" i
+      op = (p.unsignedTx.inputs !! inputIdx).outpoint
       vout = fromIntegral op.index
-  when (idx < 0 || idx >= length p.unsignedTx.inputs) $ error "input index out of range"
+  when (inputIdx < 0 || inputIdx >= length p.unsignedTx.inputs) $ error "input index out of range"
   when (txHash prev /= op.hash) $ error "the previous transaction does not match the input"
   when (vout >= length prev.outputs) $ error "the previous transaction has no such output"
   let out = prev.outputs !! vout
       segwitOut = case outputType out.script of
         t -> t `elem` ["p2wpkh", "p2wsh", "p2tr", "witness_unknown"]
       f = (if segwitOut then insertWitnessUtxo out else id) . insertNonWitnessUtxo prev
-  emit . putPsbt $ updateInput idx f p
+  emit . putPsbt $ updateInput inputIdx f p
 hx_psbt_add_utxo _ = error "Usage: hx psbt-add-utxo <INDEX> <PREVIOUS-TXFILE> [<PSBT>]"
 
 hx_psbt_add_witness_utxo :: Network -> [BS] -> IO ()
@@ -840,7 +846,7 @@ hx_psbt_add_witness_utxo net (i : v : scr : rest) = do
   let script = case eitherToMaybe (evaluateAddr scr) of
         Just bs -> bs
         Nothing -> decodeHex "output script or address" scr
-      evaluateAddr a = maybe (Left ()) Right (textToAddr net (toText a) >>= addressToScriptBS ctx . plain)
+      evaluateAddr a = maybe (Left ()) Right (textToAddr net (toText a) >>= addressToScriptBS . plain)
       out = TxOut (parseWord64 "value" v) script
   emit . putPsbt $ updateInput (parseInt "input index" i) (insertWitnessUtxo out) p
 hx_psbt_add_witness_utxo _ _ = error "Usage: hx psbt-add-witness-utxo <INDEX> <VALUE> <SCRIPT|ADDRESS> [<PSBT>]"
@@ -848,10 +854,10 @@ hx_psbt_add_witness_utxo _ _ = error "Usage: hx psbt-add-witness-utxo <INDEX> <V
 signerOf :: Network -> BS -> Signer
 signerOf net k0 =
   case xPrvImport net (toText k) of
-    Just x -> (xPrvSigner ctx x Nothing) {requirePreviousTx = False}
+    Just x -> (xPrvSigner x Nothing) {requirePreviousTx = False}
     Nothing ->
       let prv = fromWifE net k
-          s = keySigner ctx prv.key
+          s = keySigner prv.key
        in s {requirePreviousTx = False}
   where
     k = ignoreSpaces k0
@@ -863,13 +869,13 @@ addTapInternalKey :: Network -> BS -> Psbt -> Psbt
 addTapInternalKey net k p = case fromWif net (toText (ignoreSpaces k)) of
   Nothing -> p
   Just prv ->
-    let pub = derivePublicKey ctx prv
+    let pub = derivePublicKey prv
         program = BS.pack [0x51, 0x20] <> taprootOutputBytes pub
         coins = either (const []) id (inputCoins p)
         add m (Just c)
           | c.coin.script == program,
-            either (const True) isNothing (inputTapInternalKey ctx m) =
-              insertInputTapInternalKey ctx pub.point m
+            either (const True) isNothing (inputTapInternalKey m) =
+              insertInputTapInternalKey pub.point m
         add m _ = m
      in Psbt p.version p.unsignedTx p.globals (zipWith add p.inputs (coins ++ repeat Nothing)) p.outputs
 
@@ -878,7 +884,7 @@ hx_psbt_sign net args = case args of
   (key : rest) -> do
     keys <- mapM keyArg (key : init' rest)
     p <- psbtArgDefault (last' rest)
-    let signWith q k = signPsbt net ctx (signerOf net k) (addTapInternalKey net k q)
+    let signWith q k = signPsbt net (signerOf net k) (addTapInternalKey net k q)
     signed <- either (error . ("cannot sign: " ++)) return $ foldlM signWith p keys
     emit (putPsbt signed)
   _ -> error "Usage: hx psbt-sign <PRIVKEY|XPRV>... [<PSBT>]"
@@ -901,7 +907,7 @@ hx_psbt_combine args = case args of
 hx_psbt_finalize :: Network -> [BS] -> IO ()
 hx_psbt_finalize net args = do
   p <- psbtArgDefault args
-  emit . putPsbt . either (error . ("cannot finalize: " ++)) id $ finalizePsbt net ctx p
+  emit . putPsbt . either (error . ("cannot finalize: " ++)) id $ finalizePsbt net p
 
 hx_psbt_extract :: [BS] -> IO ()
 hx_psbt_extract args = do
@@ -916,7 +922,7 @@ hx_psbt_decode net args = do
         obj
           [ "index" .: (n :: Int),
             "final" .: (isJust (finalScriptSig m) || either (const False) isJust (finalScriptWitness m)),
-            "partial_signatures" .: either (const 0) length (partialSignatures ctx m),
+            "partial_signatures" .: either (const 0) length (partialSignatures m),
             "taproot_key_signature" .: either (const False) isJust (tapKeySig m),
             "utxo" .: (coinV . (.coin) <$> coin)
           ]
@@ -924,7 +930,7 @@ hx_psbt_decode net args = do
         obj
           [ "value" .: o.value,
             "type" .: outputType o.script,
-            "address" .: (eitherToMaybe (scriptToAddressBS net ctx o.script) >>= addrTextMaybe net),
+            "address" .: (eitherToMaybe (scriptToAddressBS net o.script) >>= addrTextMaybe net),
             "script" .: scriptDetails net o.script
           ]
   emit $
@@ -932,7 +938,7 @@ hx_psbt_decode net args = do
       [ "id" .: txHashToHex (psbtId p),
         "version" .: (if p.version == Version0 then 0 else 2 :: Int),
         "complete" .: either (const False) (const True) (psbtTransaction p),
-        "fee" .: eitherToMaybe (psbtFee p),
+        "fee" .: eitherToMaybe (psbtFee net p),
         "inputs" .: zipWith inputV [0 ..] (zip p.inputs (coins ++ repeat Nothing)),
         "tx" .: txDetails net p.unsignedTx
       ]

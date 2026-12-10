@@ -1,5 +1,7 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+-- Testnet3 (btcTest) is deprecated in haskoin-core, but hx still serves it.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 -- | Networks, keys and addresses: the glue between the command line and
 -- Haskoin.
@@ -30,6 +32,7 @@ module Keys
     AddrType (..),
     parseAddrType,
     addrOfPub,
+    addrOfPubMaybe,
     addrText,
     addrTextMaybe,
     parseAddr,
@@ -44,7 +47,6 @@ import qualified Data.ByteString.Char8 as B8
 import Data.Char (toLower)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
-import Context (ctx)
 import EC (integerToBytes32)
 import Haskoin hiding (decodeHex, encodeHex)
 import Utils
@@ -58,7 +60,7 @@ networkAliases =
     (["btctest4", "btc-test4", "testnet4"], btcTest4),
     (["btcreg", "btc-regtest", "btcregtest", "regtest"], btcRegTest),
     (["bch", "bitcoincash", "bitcoin-cash", "cash"], bch),
-    (["bchtest", "bch-test", "bchtestnet"], bchTest),
+    (["bchtest", "bch-test", "bchtestnet"], bchTest3),
     (["bchtest4", "bch-test4", "bchtestnet4"], bchTest4),
     (["bchreg", "bch-regtest", "bchregtest"], bchRegTest)
   ]
@@ -85,12 +87,12 @@ isCashNet net = isJust net.cashAddrPrefix
 data AnyKey = Prv PrivateKey | Pub PublicKey
 
 pubBytes :: PublicKey -> BS
-pubBytes = marshal ctx
+pubBytes = encodeSerial
 
 getPubKey :: BS -> PublicKey
 getPubKey =
   either (error . ("invalid public key: " ++)) id
-    . unmarshal ctx
+    . decodePubKey
     . decodeHex "public key"
 
 putPubKey :: PublicKey -> BS
@@ -133,7 +135,7 @@ putKey net (Prv k) = toWifBS net k
 putKey _ (Pub k) = putPubKey k
 
 pubKeyOf :: AnyKey -> PublicKey
-pubKeyOf (Prv k) = derivePublicKey ctx k
+pubKeyOf (Prv k) = derivePublicKey k
 pubKeyOf (Pub k) = k
 
 compressKey, uncompressKey :: AnyKey -> AnyKey
@@ -144,12 +146,13 @@ uncompressKey (Pub k) = Pub (PublicKey k.point False)
 
 -- | The 32-byte x-only serialization of a public key (BIP 340).
 xOnlyBytes :: PublicKey -> BS
-xOnlyBytes pub = exportXOnlyPubKey ctx pub.point
+xOnlyBytes pub = exportXOnlyPubKey pub.point
 
 -- | The x-only output key of a BIP 86 Taproot output (key path only).
 taprootOutputBytes :: PublicKey -> BS
 taprootOutputBytes pub =
-  exportXOnlyPubKey ctx $ taprootOutputKey ctx (TaprootOutput pub.point Nothing)
+  exportXOnlyPubKey . either (error . ("cannot build the Taproot output key: " ++)) id $
+    taprootOutputKey (TaprootOutput pub.point Nothing)
 
 -- * Addresses
 
@@ -165,17 +168,22 @@ parseAddrType s = case B8.map toLower s of
     | t `elem` ["p2tr", "taproot", "tr", "bip86"] -> AddrP2TR
   _ -> error $ "Unknown address type " ++ show s ++ ", expected p2pkh, p2wpkh, p2sh-p2wpkh or p2tr"
 
-addrOfPub :: AddrType -> PublicKey -> Address
-addrOfPub AddrP2PKH pub = pubKeyAddr ctx pub
-addrOfPub AddrP2WPKH pub =
-  fromMaybe (error "SegWit addresses require a compressed public key") $
-    pubKeyWitnessAddr ctx pub
-addrOfPub AddrP2SH_P2WPKH pub =
-  fromMaybe (error "SegWit addresses require a compressed public key") $
-    pubKeyCompatWitnessAddr ctx pub
-addrOfPub AddrP2TR pub =
-  fromMaybe (error "cannot build the Taproot address") $
-    witnessAddress 1 (taprootOutputBytes pub)
+addrOfPub :: Network -> AddrType -> PublicKey -> Address
+addrOfPub net ty pub =
+  fromMaybe (error noAddress) $ addrOfPubMaybe net ty pub
+  where
+    noAddress
+      | ty == AddrP2SH_P2WPKH && pub.compress = "this network has no SegWit"
+      | otherwise = "SegWit addresses require a compressed public key"
+
+-- | The address of a public key, or nothing where the network or the key
+-- has no address of that type: SegWit needs a compressed key, and the nested
+-- form needs a network with SegWit.
+addrOfPubMaybe :: Network -> AddrType -> PublicKey -> Maybe Address
+addrOfPubMaybe _ AddrP2PKH pub = Just (pubKeyAddr pub)
+addrOfPubMaybe _ AddrP2WPKH pub = pubKeyWitnessAddr pub
+addrOfPubMaybe net AddrP2SH_P2WPKH pub = pubKeyCompatWitnessAddr net pub
+addrOfPubMaybe _ AddrP2TR pub = witnessAddress 1 (taprootOutputBytes pub)
 
 addrTextMaybe :: Network -> Address -> Maybe BS
 addrTextMaybe net = fmap fromText . addrToText net

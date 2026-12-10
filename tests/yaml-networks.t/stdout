@@ -28,7 +28,7 @@
     - bitcoincash
     - bitcoin-cash
     - cash
-- name: bchtest
+- name: bchtest3
   aliases:
     - bchtest
     - bch-test

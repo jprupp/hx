@@ -55,9 +55,10 @@ Installation
 ------------
 
 hx needs [Stack](https://docs.haskellstack.org/) and the
-[libsecp256k1](https://github.com/bitcoin-core/secp256k1) C library (0.2.0 or
-newer, built with the recovery, extrakeys and schnorrsig modules, as the Linux
-distribution, Homebrew and Nixpkgs packages are).
+[libsecp256k1](https://github.com/bitcoin-core/secp256k1) C library (0.4.0 or
+newer, built with the recovery, extrakeys, schnorrsig and ellswift modules, as
+the Linux distribution, Homebrew and Nixpkgs packages are; Ubuntu 24.04 ships
+0.2.0, which is too old).
 
 Install libsecp256k1 and pkg-config:
 
@@ -79,8 +80,9 @@ Then build and install hx:
     $ hx help
 
 The build uses the Stackage nightly snapshot pinned in `stack.yaml` (GHC
-9.12) together with `haskoin-core` 1.6 and its newer cryptographic
-dependencies from Hackage.
+9.12) together with `haskoin-core` 4.0 (the "lite" branch, taken by git commit
+in `stack.yaml` until its release on Hackage), warpy (also by commit) and
+newer cryptographic dependencies from Hackage. Stack needs `git` to fetch them.
 
 ### Docker
 
@@ -547,6 +549,19 @@ rather than ad hoc text.
 Version 0.2 moved hx from the 2015 `haskoin` package to `haskoin-core` 1.6.
 Its `pbkdf` commands use the raw bytes of `--hex` arguments rather than
 their UTF-8 re-encoding.
+
+The `haskoin-lite` branch moves hx to `haskoin-core` 4.0, which no longer has
+the libsecp256k1 context. Every command and its output stay the same, except
+for these details:
+
+* The Bitcoin Cash testnet3 network is named `bchtest3` in the output of
+  `hx networks` and of the commands that print the network (its aliases,
+  `bchtest` among them, still select it).
+* `hx rawscript` and `hx showscript` print the Bitcoin Cash introspection and
+  token opcodes (0xc0 to 0xd5) by name (`inputindex`, `utxovalue`, ...) where
+  they printed `invalidopcode 192`.
+* A derivation index of 2^31 or more fails with `Invalid child derivation
+  index`, without the `DerivationException` wrapper of earlier versions.
 
 License
 -------

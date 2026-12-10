@@ -12,7 +12,6 @@ module DetailedTx
   )
 where
 
-import Context (ctx)
 import qualified Data.ByteString as BS
 import Data.Bytes.Get (runGetS)
 import Data.Bytes.Serial (deserialize)
@@ -78,20 +77,20 @@ inputAddr :: Network -> BS -> WitnessStack -> Maybe Address
 inputAddr net script wit
   -- P2WPKH: empty script, witness [signature, compressed public key]
   | BS.null script, [_, pk] <- wit, BS.length pk == 33 = do
-      pub <- eitherToMaybe (unmarshal ctx pk)
-      pubKeyWitnessAddr ctx pub
+      pub <- eitherToMaybe (decodePubKey pk)
+      pubKeyWitnessAddr pub
   -- P2TR key path spend, or an unsigned input
   | BS.null script = Nothing
   | otherwise = do
       s <- eitherToMaybe (decodeScriptE script)
-      case eitherToMaybe (decodeInput net ctx s) >>= inputAddress ctx of
+      case eitherToMaybe (decodeInput net s) >>= inputAddress of
         Just a -> Just a
         -- Old transactions may carry signatures that are not strictly
         -- encoded, which decodeInput rejects. Fall back on the shape of a
         -- pay-to-public-key-hash spend: a signature and a public key.
         Nothing -> case s.ops of
           [OP_PUSHDATA _ _, OP_PUSHDATA pk _] ->
-            pubKeyAddr ctx <$> eitherToMaybe (unmarshal ctx pk)
+            pubKeyAddr <$> eitherToMaybe (decodePubKey pk)
           _ -> Nothing
 
 txOutDetails :: Network -> Int -> TxOut -> Val
@@ -100,13 +99,13 @@ txOutDetails net n o =
     [ "index" .: n,
       "value" .: o.value,
       "type" .: outputType o.script,
-      "address" .: addrV net (eitherToMaybe (scriptToAddressBS net ctx o.script)),
+      "address" .: addrV net (eitherToMaybe (scriptToAddressBS net o.script)),
       "script" .: scriptDetails net o.script
     ]
 
 -- | A short name for the kind of output script.
 outputType :: BS -> Text
-outputType bs = case decodeScriptE bs >>= decodeOutput ctx of
+outputType bs = case decodeScriptE bs >>= decodeOutput of
   Right PayPK {} -> "p2pk"
   Right PayPKHash {} -> "p2pkh"
   Right PayMulSig {} -> "multisig"
@@ -124,7 +123,7 @@ addressesOf :: Network -> PublicKey -> Val
 addressesOf net pub =
   obj $
     catMaybes
-      [ (key .:) <$> addrTextMaybe net (addrOfPub ty pub)
+      [ (key .:) <$> addrTextMaybe net (addrOfPub net ty pub)
       | (key, ty) <-
           [ ("p2pkh", AddrP2PKH),
             ("p2wpkh", AddrP2WPKH),
@@ -138,9 +137,9 @@ xKeyPairs :: Network -> XPubKey -> [(Text, Val)]
 xKeyPairs net k =
   [ "network" .: T.pack net.name,
     "depth" .: k.depth,
-    "index" .: xPubChild k,
+    "index" .: fromPathIndex (xPubChild k),
     "hardened" .: xPubIsHard k,
-    "fingerprint" .: fingerprintToText (xPubFP ctx k),
+    "fingerprint" .: fingerprintToText (xPubFP k),
     "parent_fingerprint" .: fingerprintToText k.parent,
     "chain_code" .: encodeHex (encodeS k.chain)
   ]
@@ -151,20 +150,20 @@ xPrvDetails net k =
     ("type" .: ("xprv" :: Text))
       : xKeyPairs net pub
       ++ [ "xprv" .: xPrvExport net k,
-           "xpub" .: xPubExport net ctx pub,
+           "xpub" .: xPubExport net pub,
            "wif" .: xPrvWif net k,
            "pubkey" .: putPubKey (wrapPubKey True pub.key),
            "addresses" .: addressesOf net (wrapPubKey True pub.key)
          ]
   where
-    pub = deriveXPubKey ctx k
+    pub = deriveXPubKey k
 
 xPubDetails :: Network -> XPubKey -> Val
 xPubDetails net k =
   obj $
     ("type" .: ("xpub" :: Text))
       : xKeyPairs net k
-      ++ [ "xpub" .: xPubExport net ctx k,
+      ++ [ "xpub" .: xPubExport net k,
            "pubkey" .: putPubKey (wrapPubKey True k.key),
            "addresses" .: addressesOf net (wrapPubKey True k.key)
          ]

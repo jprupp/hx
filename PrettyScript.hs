@@ -11,6 +11,7 @@ import Data.ByteString (ByteString)
 import qualified Data.Text as T
 import qualified Haskoin as H
 import Data.List (intersperse)
+import Data.Char (toLower)
 
 type Doc = ShowS
 
@@ -175,6 +176,10 @@ prettyOp cash o = case o of
       | otherwise         -> tok "checksigadd"
     OP_CHECKDATASIGVERIFY -> tok "checkdatasigverify"
     OP_REVERSEBYTES       -> tok "reversebytes"
+
+    -- Bitcoin Cash introspection and token opcodes (0xc0 to 0xd5), which
+    -- haskoin-core knows since 3.0: named as their constructors, lowercased.
+    _                     -> tok (map toLower (drop 3 (show o)))
 
 prettyOps :: Bool -> [ScriptOp] -> Doc
 prettyOps cash = sep . map (prettyOp cash)

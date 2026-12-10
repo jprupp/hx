@@ -20,8 +20,7 @@ extra-doc-files:     README.md
 
 executable hx
   main-is:             hx.hs
-  other-modules:       Context
-                       DetailedTx
+  other-modules:       DetailedTx
                        EC
                        Electrum
                        Keys
@@ -40,10 +39,10 @@ executable hx
                      , crypton >=1.0
                      , directory >=1.3
                      , entropy >=0.4
-                     , haskoin-core >=1.6
+                     , haskoin-core >=4.0
                      , ram >=0.22
                      , rfc1751 >=0.1.4
                      , scientific >=0.3
-                     , secp256k1-haskell >=2.0
+                     , secp256k1-haskell >=3.1.1
                      , text >=2.0
   default-language:    GHC2021
